@@ -1799,10 +1799,17 @@ struct ExerciseCatalogManager: View {
                 ForEach(groupedCatalog, id: \.group) { group in
                     Section(group.group) {
                         ForEach(group.exercises) { exercise in
-                            Button { editor = exercise } label: {
-                                HStack { Text(exercise.name); Spacer(); Image(systemName: "pencil").foregroundStyle(.secondary) }
+                            HStack {
+                                Text(exercise.name)
+                                Spacer()
+                                Button { editor = exercise } label: { Image(systemName: "pencil") }
+                                    .accessibilityLabel("Edit \(exercise.name)")
+                                    .buttonStyle(.borderless)
+                                    .foregroundStyle(.secondary)
+                                Button(role: .destructive) { delete(exercise) } label: { Image(systemName: "trash") }
+                                    .accessibilityLabel("Delete \(exercise.name)")
+                                    .buttonStyle(.borderless)
                             }
-                            .buttonStyle(.plain)
                         }
                         .onDelete { offsets in delete(offsets, from: group.exercises) }
                     }
@@ -1830,6 +1837,10 @@ struct ExerciseCatalogManager: View {
         let deleted = Set(offsets.map { exercises[$0].id })
         let next = catalog.filter { !deleted.contains($0.id) }
         catalogData = (try? JSONEncoder().encode(next)) ?? catalogData
+    }
+
+    private func delete(_ exercise: ExerciseDefinition) {
+        catalogData = (try? JSONEncoder().encode(catalog.filter { $0.id != exercise.id })) ?? catalogData
     }
 }
 
@@ -1883,19 +1894,19 @@ struct TemplatePicker: View {
     var body: some View {
         NavigationStack {
             List {
-                ForEach(Array(templates.enumerated()), id: \.element.id) { index, template in
-                    templateRow(template, at: index)
-                }
+                ForEach(templates) { template in templateRow(template) }
                     .onDelete { offsets in
                         var updated = templates
                         updated.remove(atOffsets: offsets)
                         save(updated)
                     }
+                    .onMove(perform: moveTemplates)
             }
             .navigationTitle("Workout template")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .primaryAction) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    EditButton()
                     Button { editor = TemplateEditorState(template: WorkoutTemplate(name: "My workout", subtitle: "", exercises: []), isNew: true) } label: { Image(systemName: "plus") }
                 }
             }
@@ -1912,7 +1923,7 @@ struct TemplatePicker: View {
     }
 
     @ViewBuilder
-    private func templateRow(_ template: WorkoutTemplate, at index: Int) -> some View {
+    private func templateRow(_ template: WorkoutTemplate) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Button {
                 choose(template)
@@ -1924,32 +1935,16 @@ struct TemplatePicker: View {
                     Text(template.exercises.map(\.exercise).joined(separator: " · ")).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                 }.padding(.vertical, 4)
             }.buttonStyle(.plain)
-            HStack(spacing: 12) {
-                Button("Edit") {
-                    editor = TemplateEditorState(template: template, isNew: false)
-                }
-                .font(.caption.weight(.semibold)).buttonStyle(.borderless).foregroundStyle(JourneyFitTheme.accent)
-                Spacer()
-                Button { moveTemplate(from: index, to: index - 1) } label: {
-                    Image(systemName: "chevron.up")
-                }
-                .accessibilityLabel("Move \(template.name) up")
-                .disabled(index == 0)
-                Button { moveTemplate(from: index, to: index + 1) } label: {
-                    Image(systemName: "chevron.down")
-                }
-                .accessibilityLabel("Move \(template.name) down")
-                .disabled(index == templates.count - 1)
+            Button("Edit") {
+                editor = TemplateEditorState(template: template, isNew: false)
             }
             .font(.caption.weight(.semibold)).buttonStyle(.borderless).foregroundStyle(JourneyFitTheme.accent)
         }
     }
 
-    private func moveTemplate(from source: Int, to destination: Int) {
-        guard templates.indices.contains(source), templates.indices.contains(destination), source != destination else { return }
+    private func moveTemplates(from source: IndexSet, to destination: Int) {
         var updated = templates
-        let template = updated.remove(at: source)
-        updated.insert(template, at: destination)
+        updated.move(fromOffsets: source, toOffset: destination)
         save(updated)
     }
 
