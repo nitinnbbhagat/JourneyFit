@@ -8,6 +8,7 @@ import UIKit
 import ImageIO
 import UniformTypeIdentifiers
 import Charts
+import UserNotifications
 
 @main
 struct JourneyFitApp: App {
@@ -292,7 +293,68 @@ struct RootView: View {
             WeeklyBackupService()
                 .frame(width: 0, height: 0)
                 .allowsHitTesting(false)
+            ProvisioningExpiryReminder()
+                .frame(width: 0, height: 0)
+                .allowsHitTesting(false)
         }
+    }
+}
+
+/// Schedules an on-device reminder from the signing profile embedded in the
+/// development build. This is intentionally a local notification: it requires
+/// no server, account, or paid push-notification infrastructure.
+private struct ProvisioningExpiryReminder: View {
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some View {
+        Color.clear
+            .task { await scheduleReminder() }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active { Task { await scheduleReminder() } }
+            }
+    }
+
+    private func scheduleReminder() async {
+        guard let expiration = DevelopmentProvisioningProfile.expirationDate else { return }
+        let reminderDate = expiration.addingTimeInterval(-24 * 60 * 60)
+        guard reminderDate > .now else { return }
+
+        let center = UNUserNotificationCenter.current()
+        let settings = await center.notificationSettings()
+        switch settings.authorizationStatus {
+        case .notDetermined:
+            guard (try? await center.requestAuthorization(options: [.alert, .sound])) == true else { return }
+        case .authorized, .provisional, .ephemeral:
+            break
+        case .denied:
+            return
+        @unknown default:
+            return
+        }
+
+        let content = UNMutableNotificationContent()
+        content.title = "JourneyFit expires tomorrow"
+        content.body = "Connect your iPhone to Xcode and press Run to renew this Personal Team build."
+        content.sound = .default
+        let request = UNNotificationRequest(
+            identifier: "journeyFit.provisioningExpiryReminder",
+            content: content,
+            trigger: UNTimeIntervalNotificationTrigger(timeInterval: reminderDate.timeIntervalSinceNow, repeats: false)
+        )
+        center.removePendingNotificationRequests(withIdentifiers: [request.identifier])
+        try? await center.add(request)
+    }
+}
+
+private enum DevelopmentProvisioningProfile {
+    static var expirationDate: Date? {
+        guard let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
+              let data = try? Data(contentsOf: url),
+              let start = data.range(of: Data("<?xml".utf8)),
+              let end = data.range(of: Data("</plist>".utf8)) else { return nil }
+        let plistData = data[start.lowerBound..<end.upperBound]
+        guard let profile = try? PropertyListSerialization.propertyList(from: plistData, format: nil) as? [String: Any] else { return nil }
+        return profile["ExpirationDate"] as? Date
     }
 }
 
@@ -1970,7 +2032,6 @@ struct TemplateEditor: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage(ExerciseCatalog.storageKey) private var catalogData = Data()
     @State private var draft: WorkoutTemplate
-    @State private var showingExerciseManager = false
     let isNew: Bool
     let save: (WorkoutTemplate) -> Void
 
@@ -1995,9 +2056,6 @@ struct TemplateEditor: View {
                     TextField("Description (optional)", text: $draft.subtitle)
                 }
                 Section("EXERCISES") {
-                    Button { showingExerciseManager = true } label: {
-                        Label("Manage exercise catalog", systemImage: "slider.horizontal.3")
-                    }
                     ForEach($draft.exercises) { $item in
                         VStack(alignment: .leading) {
                             Picker("Muscle group", selection: $item.muscleGroup) {
@@ -2021,7 +2079,6 @@ struct TemplateEditor: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) { Button("Save") { draft.name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines); guard !draft.name.isEmpty, !draft.exercises.isEmpty else { return }; save(draft); dismiss() } }
             }
-            .sheet(isPresented: $showingExerciseManager) { ExerciseCatalogManager() }
         }
     }
 }
@@ -2037,7 +2094,6 @@ struct AddSetView: View {
     @State private var weightKg: Double
     @State private var reps: Int
     @State private var unit: WeightUnit = .kg
-    @State private var showingExerciseManager = false
 
     init(seed: ExerciseSeed?, existingSet: LiftSet?, recentSets: [LiftSet], add: @escaping (LiftSet) -> Void) {
         self.add = add
@@ -2077,7 +2133,6 @@ struct AddSetView: View {
                 }
             Picker("Exercise", selection: $exercise) { ForEach(exercises(for: muscle, including: exercise), id: \.self) { Text($0).tag($0) } }
                 .onChange(of: exercise) { _, _ in applyPreviousSetDefault() }
-            Button { showingExerciseManager = true } label: { Label("Manage exercises", systemImage: "slider.horizontal.3") }
             Section("Weight") {
                 Picker("Unit", selection: $unit) { ForEach(WeightUnit.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented)
                 HStack {
@@ -2099,7 +2154,6 @@ struct AddSetView: View {
             ToolbarItem(placement: .confirmationAction) { Button(existingSet == nil ? "Add" : "Save") { add(LiftSet(exercise: exercise, muscleGroup: muscle, weightKg: weightKg, reps: reps)); dismiss() } }
             ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
         }
-        .sheet(isPresented: $showingExerciseManager) { ExerciseCatalogManager() }
         }
     }
 
@@ -2845,6 +2899,7 @@ struct SettingsView: View {
     @State private var backupMessage: String?
     @State private var manualBackupURL: URL?
     @State private var automaticBackup: JourneyFitBackupFile?
+    @State private var showingExerciseCatalog = false
     @AppStorage("journeyFit.lastAutomaticBackup") private var lastAutomaticBackup = 0.0
 
     var body: some View {
@@ -2855,6 +2910,18 @@ struct SettingsView: View {
                     VStack(alignment: .leading, spacing: 20) {
                         Text("PROFILE").font(.caption.weight(.bold)).tracking(1.3).foregroundStyle(JourneyFitTheme.accent)
                         Text("Private by\ndesign.").font(.system(size: 30, weight: .bold, design: .rounded)).foregroundStyle(JourneyFitTheme.ink)
+                        JourneyFitCard {
+                            VStack(alignment: .leading, spacing: 12) {
+                                Label("Workout setup", systemImage: "dumbbell.fill").font(.headline)
+                                Text("Manage the muscle groups and exercises available when you log workouts or build a template.")
+                                    .font(.subheadline).foregroundStyle(JourneyFitTheme.muted)
+                                Button { showingExerciseCatalog = true } label: {
+                                    Label("Manage exercise catalog", systemImage: "slider.horizontal.3")
+                                }
+                                .buttonStyle(.bordered)
+                                .tint(JourneyFitTheme.accent)
+                            }
+                        }
                         JourneyFitCard {
                             VStack(alignment: .leading, spacing: 12) {
                                 Label("Backup & Restore", systemImage: "externaldrive.badge.checkmark").font(.headline)
@@ -2883,6 +2950,7 @@ struct SettingsView: View {
         .sheet(isPresented: Binding(get: { manualBackupURL != nil }, set: { if !$0 { manualBackupURL = nil } })) {
             if let manualBackupURL { BackupShareSheet(url: manualBackupURL) { self.manualBackupURL = nil } }
         }
+        .sheet(isPresented: $showingExerciseCatalog) { ExerciseCatalogManager() }
         .sheet(isPresented: $showingImporter) { BackupFilePicker(onPick: { url in showingImporter = false; restoreBackup(from: url) }, onCancel: { showingImporter = false }) }
         .onAppear { refreshAutomaticBackup() }
         .onChange(of: lastAutomaticBackup) { _, _ in refreshAutomaticBackup() }
