@@ -2057,7 +2057,16 @@ struct TemplateEditor: View {
                 }
                 Section("EXERCISES") {
                     ForEach($draft.exercises) { $item in
-                        VStack(alignment: .leading) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Text(item.exercise).font(.subheadline.weight(.semibold))
+                                Spacer()
+                                Button(role: .destructive) { draft.exercises.removeAll { $0.id == item.id } } label: {
+                                    Image(systemName: "trash")
+                                }
+                                .accessibilityLabel("Remove \(item.exercise) from template")
+                                .buttonStyle(.borderless)
+                            }
                             Picker("Muscle group", selection: $item.muscleGroup) {
                                 ForEach(muscleGroups.contains(item.muscleGroup) ? muscleGroups : (muscleGroups + [item.muscleGroup]).sorted(), id: \.self) { Text($0).tag($0) }
                             }
@@ -2077,7 +2086,7 @@ struct TemplateEditor: View {
             .navigationTitle(isNew ? "New template" : "Edit template")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) { Button("Save") { draft.name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines); guard !draft.name.isEmpty, !draft.exercises.isEmpty else { return }; save(draft); dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button("Save") { draft.name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines); guard !draft.name.isEmpty else { return }; save(draft); dismiss() } }
             }
         }
     }
@@ -2909,12 +2918,25 @@ struct SettingsView: View {
                 ScrollView(showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 20) {
                         Text("PROFILE").font(.caption.weight(.bold)).tracking(1.3).foregroundStyle(JourneyFitTheme.accent)
-                        Text("Private by\ndesign.").font(.system(size: 30, weight: .bold, design: .rounded)).foregroundStyle(JourneyFitTheme.ink)
+                        Text("Profile").font(.system(size: 30, weight: .bold, design: .rounded)).foregroundStyle(JourneyFitTheme.ink)
+                        JourneyFitCard {
+                            HStack {
+                                Label("App access", systemImage: "iphone")
+                                    .font(.headline)
+                                Spacer()
+                                if let expiration = DevelopmentProvisioningProfile.expirationDate {
+                                    Text("Expires \(expiration.formatted(date: .abbreviated, time: .shortened))")
+                                        .font(.footnote.weight(.semibold))
+                                        .multilineTextAlignment(.trailing)
+                                } else {
+                                    Text("Expiry unavailable")
+                                        .font(.footnote).foregroundStyle(JourneyFitTheme.muted)
+                                }
+                            }
+                        }
                         JourneyFitCard {
                             VStack(alignment: .leading, spacing: 12) {
                                 Label("Workout setup", systemImage: "dumbbell.fill").font(.headline)
-                                Text("Manage the muscle groups and exercises available when you log workouts or build a template.")
-                                    .font(.subheadline).foregroundStyle(JourneyFitTheme.muted)
                                 Button { showingExerciseCatalog = true } label: {
                                     Label("Manage exercise catalog", systemImage: "slider.horizontal.3")
                                 }
@@ -2925,11 +2947,10 @@ struct SettingsView: View {
                         JourneyFitCard {
                             VStack(alignment: .leading, spacing: 12) {
                                 Label("Backup & Restore", systemImage: "externaldrive.badge.checkmark").font(.headline)
-                                Text("Back up all workouts, set logs, InBody measurements and images, and saved PDF reports as one portable JourneyFit backup file.").font(.subheadline).foregroundStyle(JourneyFitTheme.muted)
                                 Button { createBackup() } label: { Label("Create complete backup", systemImage: "arrow.down.doc") }.buttonStyle(.borderedProminent).tint(JourneyFitTheme.accent)
                                 Divider()
                                 Label("Automatic weekly backup", systemImage: "clock.arrow.circlepath").font(.subheadline.weight(.semibold))
-                                Text("JourneyFit creates a complete device-local backup when it next opens or returns to the foreground after seven days. Create a manual backup and save it to Files or iCloud Drive for protection if the app is deleted.").font(.footnote).foregroundStyle(JourneyFitTheme.muted)
+                                Text("Runs when JourneyFit becomes active after seven days.").font(.footnote).foregroundStyle(JourneyFitTheme.muted)
                                 Text(nextAutomaticBackupText).font(.footnote.weight(.medium)).foregroundStyle(JourneyFitTheme.ink)
                                 if let automaticBackupURL {
                                     ShareLink(item: automaticBackupURL) { Label("Save latest weekly backup", systemImage: "square.and.arrow.up") }.buttonStyle(.bordered)
