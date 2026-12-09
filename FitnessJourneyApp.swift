@@ -383,6 +383,8 @@ private struct WeeklyBackupService: View {
         do {
             let output = try BackupStorage.weeklyBackupURL()
             _ = try JourneyFitBackup.export(workouts: workouts, inBodyReports: inBodyReports, inBodyMeasurements: inBodyMeasurements, generatedReports: generatedReports, outputURL: output)
+            let pdfURL = try BackupStorage.weeklyBackupPDFURL()
+            try JourneyFitBackup.makeReadablePDF(workouts: workouts, inBodyReports: inBodyReports, inBodyMeasurements: inBodyMeasurements, generatedReports: generatedReports, outputURL: pdfURL)
             lastAutomaticBackup = Date.now.timeIntervalSince1970
         } catch {
             // A manual backup remains available in Profile if local storage is unavailable.
@@ -886,7 +888,7 @@ struct ProgressView: View {
                                     .font(.subheadline).foregroundStyle(JourneyFitTheme.muted)
                             }
                         }
-                        LiftingProgressDashboard(workouts: rangeWorkouts, sessionLimit: 5)
+                        LiftingProgressDashboard(workouts: rangeWorkouts, sessionLimit: nil)
                         InBodyProgressDashboard(measurements: rangeInBodyMeasurements)
                     }
                     .padding(.horizontal, 20).padding(.top, 16).padding(.bottom, 28)
@@ -2645,6 +2647,7 @@ struct BackupAttachment: Codable {
 
 enum BackupStorage {
     private static let filename = "JourneyFit-weekly-backup.json"
+    private static let pdfFilename = "JourneyFit-weekly-backup.pdf"
 
     static func folderURL() throws -> URL {
         let folder = try FileManager.default.url(for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
@@ -2659,6 +2662,13 @@ enum BackupStorage {
 
     static func existingWeeklyBackupURL() -> URL? {
         guard let url = try? folderURL().appending(path: filename) else { return nil }
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    static func weeklyBackupPDFURL() throws -> URL { try folderURL().appending(path: pdfFilename) }
+
+    static func existingWeeklyBackupPDFURL() -> URL? {
+        guard let url = try? weeklyBackupPDFURL() else { return nil }
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
@@ -2687,6 +2697,52 @@ enum JourneyFitBackup {
     static func read(from url: URL) throws -> JourneyFitBackupFile {
         let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
         return try decoder.decode(JourneyFitBackupFile.self, from: Data(contentsOf: url))
+    }
+
+    static func makeReadablePDF(workouts: [StrengthWorkout], inBodyReports: [InBodyReport], inBodyMeasurements: [InBodyMeasurement], generatedReports: [GeneratedReport], outputURL: URL) throws {
+        let dates = workouts.map(\.startedAt) + inBodyReports.map(\.createdAt) + inBodyMeasurements.map(\.measuredAt) + generatedReports.map(\.createdAt)
+        let renderer = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 612, height: 792))
+        try renderer.writePDF(to: outputURL) { pdf in
+            let margin: CGFloat = 36; let width: CGFloat = 540; let pageBottom: CGFloat = 750
+            let ink = UIColor(red: 0.08, green: 0.09, blue: 0.10, alpha: 1)
+            let muted = UIColor(red: 0.31, green: 0.33, blue: 0.35, alpha: 1)
+            let accent = UIColor(red: 0.18, green: 0.40, blue: 0.34, alpha: 1)
+            func draw(_ text: String, _ rect: CGRect, _ font: UIFont, _ color: UIColor = ink) {
+                let style = NSMutableParagraphStyle(); style.lineBreakMode = .byWordWrapping
+                (text as NSString).draw(with: rect, options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: font, .foregroundColor: color, .paragraphStyle: style], context: nil)
+            }
+            func page(_ subtitle: String) -> CGFloat {
+                pdf.beginPage(); UIColor(red: 0.10, green: 0.14, blue: 0.17, alpha: 1).setFill(); UIRectFill(CGRect(x: 0, y: 0, width: 612, height: 108))
+                draw("JourneyFit", CGRect(x: margin, y: 28, width: width, height: 34), .boldSystemFont(ofSize: 27), .white)
+                draw(subtitle, CGRect(x: margin, y: 67, width: width, height: 20), .systemFont(ofSize: 13, weight: .medium), UIColor(white: 0.92, alpha: 1))
+                return 136
+            }
+            func section(_ title: String, _ y: inout CGFloat) { draw(title.uppercased(), CGRect(x: margin, y: y, width: width, height: 18), .systemFont(ofSize: 11, weight: .bold), accent); y += 25 }
+            var y = page("Readable local backup · generated \(Date.now.formatted(date: .abbreviated, time: .shortened))")
+            section("Backup coverage", &y)
+            let coverage = dates.isEmpty ? "No dated records" : "\(dates.min()!.formatted(date: .abbreviated, time: .omitted)) – \(dates.max()!.formatted(date: .abbreviated, time: .omitted))"
+            draw(coverage, CGRect(x: margin, y: y, width: width, height: 28), .boldSystemFont(ofSize: 20)); y += 42
+            let summary = ["Strength sessions: \(workouts.count)", "InBody measurements: \(inBodyMeasurements.count)", "InBody reports: \(inBodyReports.count)", "Saved JourneyFit reports: \(generatedReports.count)"]
+            section("Contents", &y)
+            for item in summary { draw("• \(item)", CGRect(x: margin, y: y, width: width, height: 22), .systemFont(ofSize: 12)); y += 22 }
+            section("Strength training", &y)
+            for workout in workouts.sorted(by: { $0.startedAt < $1.startedAt }) {
+                let line = "\(workout.startedAt.formatted(date: .abbreviated, time: .omitted)) · \(workout.sets.count) sets · \(workout.sets.reduce(0) { $0 + $1.reps }) reps"
+                if y + 25 > pageBottom { y = page("Readable local backup · strength training"); section("Strength training", &y) }
+                draw(line, CGRect(x: margin, y: y, width: width, height: 22), .systemFont(ofSize: 11.5, weight: .medium)); y += 22
+            }
+            if workouts.isEmpty { draw("No JourneyFit strength sessions.", CGRect(x: margin, y: y, width: width, height: 22), .systemFont(ofSize: 12), muted); y += 22 }
+            y = page("Readable local backup · body composition")
+            section("InBody measurements", &y)
+            for measurement in inBodyMeasurements.sorted(by: { $0.measuredAt < $1.measuredAt }) {
+                if y + 25 > pageBottom { y = page("Readable local backup · body composition"); section("InBody measurements", &y) }
+                draw("\(measurement.measuredAt.formatted(date: .abbreviated, time: .omitted)) · \(measurement.weightKg.formatted()) kg · \(measurement.bodyFatPercent.formatted())% body fat · BMI \(measurement.bmi.formatted()) · visceral fat \(measurement.visceralFatLevel.formatted())", CGRect(x: margin, y: y, width: width, height: 24), .systemFont(ofSize: 10.5)); y += 25
+            }
+            if inBodyMeasurements.isEmpty { draw("No InBody measurements.", CGRect(x: margin, y: y, width: width, height: 22), .systemFont(ofSize: 12), muted) }
+            section("Included files", &y)
+            for name in inBodyReports.map(\.displayName) + generatedReports.map(\.displayName) { draw("• \(name)", CGRect(x: margin, y: y, width: width, height: 22), .systemFont(ofSize: 11.5)); y += 22 }
+            if inBodyReports.isEmpty && generatedReports.isEmpty { draw("No attached reports.", CGRect(x: margin, y: y, width: width, height: 22), .systemFont(ofSize: 12), muted) }
+        }
     }
 }
 
@@ -2979,15 +3035,19 @@ struct SettingsView: View {
 
     private func createBackup() {
         do {
-            manualBackupURL = try JourneyFitBackup.export(workouts: workouts, inBodyReports: inBodyReports, inBodyMeasurements: inBodyMeasurements, generatedReports: generatedReports)
+            let jsonURL = try JourneyFitBackup.export(workouts: workouts, inBodyReports: inBodyReports, inBodyMeasurements: inBodyMeasurements, generatedReports: generatedReports)
+            let pdfURL = FileManager.default.temporaryDirectory.appending(path: "JourneyFit-backup-\(Int(Date.now.timeIntervalSince1970)).pdf")
+            try JourneyFitBackup.makeReadablePDF(workouts: workouts, inBodyReports: inBodyReports, inBodyMeasurements: inBodyMeasurements, generatedReports: generatedReports, outputURL: pdfURL)
+            _ = jsonURL
+            manualBackupURL = pdfURL
         } catch {
             backupMessage = "Could not create the backup."
         }
     }
 
     private func refreshAutomaticBackup() {
-        automaticBackupURL = BackupStorage.existingWeeklyBackupURL()
-        automaticBackup = automaticBackupURL.flatMap { try? JourneyFitBackup.read(from: $0) }
+        automaticBackupURL = BackupStorage.existingWeeklyBackupPDFURL()
+        automaticBackup = BackupStorage.existingWeeklyBackupURL().flatMap { try? JourneyFitBackup.read(from: $0) }
     }
 
     private var nextAutomaticBackupText: String {
